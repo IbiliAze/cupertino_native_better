@@ -1,3 +1,16 @@
+## 1.6.0+megalife.1
+
+A fork of 1.6.0 with one fix, for apps pinned to `>=1.6.0 <1.7.0` until an upstream release carries it. Nothing else differs from 1.6.0.
+
+### Fixed — the native tab bar's selection runs across every tab on launch (iOS 26)
+
+On iOS 26 the Liquid Glass selection lens moved on its own when a `CNTabBar` was created, while the selected tab never changed:
+
+- **The early layout.** Just after creation a deferred block laid the bar out and re-assigned its items while the platform view had no window yet. Once on screen, the lens slid in from the first tab to the selected one, over about 200 ms.
+- **The label refresh.** `refresh`, called by Dart 50 ms and 200 ms after creation, selected every item in turn on `asyncAfter(0.01)`, so Core Animation drew each one: the lens flashed across every tab, twice. `UIView.setAnimationsEnabled(false)` (Issue #35) stopped a smooth slide but not a step that is drawn, and switched off every UIKit animation in the app for about 40 ms.
+
+**Fix:** both are label workarounds, so a bar whose items have no titles skips them: it is laid out once, by UIKit, already on its tab. A bar with titles still refreshes, but the whole cycle runs in one turn of the run loop inside a `CATransaction` with its actions off and `performWithoutAnimation`, so no intermediate selection is committed, and the app-wide animation switch is no longer touched. Upstream `main` (2.x) already runs the refresh in one block; the early layout is still there.
+
 ## 1.6.0
 
 > Minor rather than patch because `CNGlassEffect` gains a value (`clear`). That is source-breaking for anyone with an exhaustive `switch` over the enum. 1.5.5 was tagged during development and never published; everything it contained is here.

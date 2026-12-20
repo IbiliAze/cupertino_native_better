@@ -31,6 +31,8 @@ class CupertinoTabBarPlatformView: NSObject, FlutterPlatformView, UITabBarDelega
   private var currentIconSizes: [CGFloat] = [] // Track icon sizes for dynamic height calculation
   private var labelFontFamily: String? = nil
   private var labelFontSize: CGFloat = 0 // 0 means system default (~10pt)
+  /// Whether any item has a title: the label workarounds have work to do.
+  private var hasTitles: Bool { currentLabels.contains { !$0.isEmpty } }
 
   init(frame: CGRect, viewId: Int64, args: Any?, messenger: FlutterBinaryMessenger) {
     self.channel = FlutterMethodChannel(name: "CupertinoNativeTabBar_\(viewId)", binaryMessenger: messenger)
@@ -378,6 +380,12 @@ class CupertinoTabBarPlatformView: NSObject, FlutterPlatformView, UITabBarDelega
       let capturedSelectedIndex = selectedIndex
       DispatchQueue.main.async { [weak self, weak bar] in
         guard let self = self, let bar = bar else { return }
+        // Nothing to render on a bar without titles, and on iOS 26 this block
+        // is itself the harm: it lays the bar out before the platform view is
+        // in a window, and the Liquid Glass lens then shows over the first
+        // tab and runs across every tab to the selected one, on UIKit's own
+        // animator, which performWithoutAnimation does not stop.
+        if !self.hasTitles { return }
         self.container.setNeedsLayout()
         self.container.layoutIfNeeded()
         bar.setNeedsLayout()
@@ -955,40 +963,35 @@ channel.setMethodCallHandler { [weak self] call, result in
         // entire cycle is wrapped in `UIView.setAnimationsEnabled(false)`
         // so the iOS 26 Liquid Glass selection pill doesn't morph
         // visibly through every tab on launch (Issue #35).
+        if !self.hasTitles {
+          // No labels to lay out. The cycle below only shows the selection
+          // running through every tab (megalife-app#4).
+          result(nil)
+          return
+        }
         if let bar = self.tabBar, let items = bar.items, !items.isEmpty {
+          // The whole cycle in one turn of the run loop, inside one
+          // transaction with its actions off: layoutIfNeeded lays each item
+          // out at once, and no frame is ever committed with another tab
+          // selected. Stepping through the tabs on `asyncAfter(0.01)` let
+          // Core Animation draw each one: the selection flickered across
+          // every tab on launch, twice.
           let originalSelected = bar.selectedItem
-          // Temporarily remove delegate to prevent callbacks during refresh
           bar.delegate = nil
-          DispatchQueue.main.async { [weak self, weak bar, weak originalSelected] in
-            guard let self = self, let bar = bar, let items = bar.items, !items.isEmpty else { return }
-            UIView.setAnimationsEnabled(false)
-            // Cycle through each item to force label layout
-            var index = 0
-            func selectNext() {
-              guard index < items.count else {
-                // Restore original selection
-                if let original = originalSelected {
-                  bar.selectedItem = original
-                } else {
-                  bar.selectedItem = items.first
-                }
-                bar.setNeedsLayout()
-                bar.layoutIfNeeded()
-                // Restore delegate + animations
-                bar.delegate = self
-                UIView.setAnimationsEnabled(true)
-                return
-              }
-              bar.selectedItem = items[index]
+          CATransaction.begin()
+          CATransaction.setDisableActions(true)
+          UIView.performWithoutAnimation {
+            for item in items {
+              bar.selectedItem = item
               bar.setNeedsLayout()
               bar.layoutIfNeeded()
-              index += 1
-              DispatchQueue.main.asyncAfter(deadline: .now() + 0.01) {
-                selectNext()
-              }
             }
-            selectNext()
+            bar.selectedItem = originalSelected ?? items.first
+            bar.setNeedsLayout()
+            bar.layoutIfNeeded()
           }
+          CATransaction.commit()
+          bar.delegate = self
         } else if let left = self.tabBarLeft, let right = self.tabBarRight {
           let leftOriginal = left.selectedItem
           let rightOriginal = right.selectedItem
